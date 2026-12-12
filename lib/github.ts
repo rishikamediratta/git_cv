@@ -6,7 +6,18 @@ export type GitHubRepository = {
   tech: string[]
   stars: number
   forks: number
+  url: string
+  readme_excerpt: string
+  languages: Record<string, number>
+  topics: string[]
 }
+
+export type JDAnalysis = { target_role: string; required_skills: string[]; preferred_skills: string[]; responsibilities: string[]; key_requirements: string[]; experience_level: string; raw_text: string }
+export type SkillEvidence = { skill: string; evidence_ids: string[]; reasoning: string }
+export type ProjectMatch = { repo_name: string; repo_url: string; relevance_score: number; matched_skills: SkillEvidence[]; evidence_summary: string; evidence_details: string[] }
+export type MatchResult = { ranked_projects: ProjectMatch[]; jd_coverage: number; covered_skills: string[]; uncovered_skills: string[] }
+export type Resume = { target_role: string; summary: string; skills: string[]; projects: { name: string; url: string; technologies: string[]; bullets: { text: string; evidence_ids: string[]; is_user_provided: boolean }[] }[]; experience: { title: string; company: string; period: string; bullets: string[] }[]; education: { degree: string; institution: string; year: string }[]; certifications: string[] }
+export type Evaluation = { match_score: number; scoring_breakdown: string; demonstrated_skills: { skill: string }[]; missing_skills: { skill: string }[]; unsupported_claims: { skill: string; notes: string }[]; jd_coverage: number; improvement_suggestions: string[] }
 
 const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL ?? 'http://127.0.0.1:8000').replace(/\/$/, '')
 const REPOSITORY_STORAGE_PREFIX = 'gitcv:repositories:'
@@ -66,6 +77,28 @@ export async function fetchGitHubRepositories(username: string): Promise<GitHubR
   return payload as GitHubRepository[]
 }
 
+export async function analyzeJobDescription(jobDescription: string): Promise<JDAnalysis> {
+  return postJson('/api/jd/analyze', { job_description: jobDescription })
+}
+
+export async function matchRepositories(repositories: GitHubRepository[], jdAnalysis: JDAnalysis): Promise<MatchResult> {
+  return postJson('/api/match', { repositories, jd_analysis: jdAnalysis })
+}
+
+export async function generateResume(selectedProjects: ProjectMatch[], jdAnalysis: JDAnalysis, profile: Record<string, unknown>): Promise<Resume> {
+  return postJson('/api/resume/generate', { selected_projects: selectedProjects, jd_analysis: jdAnalysis, profile })
+}
+
+export async function evaluateResume(resume: Resume, jdAnalysis: JDAnalysis, evidenceIds: string[]): Promise<Evaluation> {
+  return postJson('/api/resume/evaluate', { resume, jd_analysis: jdAnalysis, evidence_ids: evidenceIds })
+}
+
+export async function exportResumePdf(resume: Resume): Promise<Blob> {
+  const response = await fetch(`${API_BASE_URL}/api/resume/export-pdf`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(resume) })
+  if (!response.ok) throw new GitHubApiError('Unable to export the PDF. Please try again.', response.status)
+  return response.blob()
+}
+
 export function saveGitHubRepositories(username: string, repositories: GitHubRepository[]) {
   window.sessionStorage.setItem(storageKey(username), JSON.stringify(repositories))
 }
@@ -85,6 +118,27 @@ export function loadGitHubRepositories(username: string): GitHubRepository[] | n
 
 function storageKey(username: string) {
   return `${REPOSITORY_STORAGE_PREFIX}${username.toLowerCase()}`
+}
+
+export function saveFlowData<T>(username: string, key: string, value: T) {
+  window.sessionStorage.setItem(`gitcv:${key}:${username.toLowerCase()}`, JSON.stringify(value))
+}
+
+export function loadFlowData<T>(username: string, key: string): T | null {
+  try {
+    const value = window.sessionStorage.getItem(`gitcv:${key}:${username.toLowerCase()}`)
+    return value ? JSON.parse(value) as T : null
+  } catch { return null }
+}
+
+async function postJson<T>(path: string, body: unknown): Promise<T> {
+  let response: Response
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  } catch { throw new GitHubApiError('Unable to reach the GitCV API. Please try again.') }
+  const payload: unknown = await response.json().catch(() => null)
+  if (!response.ok) throw new GitHubApiError(isErrorPayload(payload) ? payload.detail : 'GitCV could not complete that step. Please try again.', response.status)
+  return payload as T
 }
 
 function isErrorPayload(payload: unknown): payload is { detail: string } {

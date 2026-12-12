@@ -17,9 +17,9 @@ export default async function JobDescriptionPage({ searchParams }: JobDescriptio
             index="02"
             eyebrow="Paste job description"
             title="Give the role its proper context."
-            description="Paste the job description to carry it through this V0 resume-building flow."
+            description="Paste the job description so GitCV can extract the role requirements and rank your evidence."
           />
-          <TechnicalPanel label="job description" meta="mock input" className="mt-10 max-w-2xl" bodyClassName="p-5 md:p-6">
+          <TechnicalPanel label="job description" meta="Gemini analysis" className="mt-10 max-w-2xl" bodyClassName="p-5 md:p-6">
             <JobDescriptionForm username={username} />
           </TechnicalPanel>
         </section>

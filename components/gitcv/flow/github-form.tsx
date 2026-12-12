@@ -33,7 +33,7 @@ export function GithubForm() {
     try {
       const repositories = await fetchGitHubRepositories(username)
       saveGitHubRepositories(username, repositories)
-      router.push(`/select?username=${encodeURIComponent(username)}`)
+      router.push(`/build/jd?username=${encodeURIComponent(username)}`)
     } catch (caughtError) {
       setError(
         caughtError instanceof Error

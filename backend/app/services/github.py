@@ -1,17 +1,26 @@
 import logging
 import os
+import asyncio
+import base64
 from collections.abc import Iterable
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import httpx
+from dotenv import load_dotenv
 
 from app.models.github import GitHubRepository
 
 logger = logging.getLogger(__name__)
 
+# Load backend/.env regardless of the directory used to launch Uvicorn.
+load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+
 GITHUB_API_URL = "https://api.github.com"
 REQUEST_TIMEOUT_SECONDS = 10.0
+ENRICHMENT_CONCURRENCY = 8
+README_EXCERPT_LENGTH = 2_000
 
 
 class GitHubServiceError(Exception):
@@ -65,11 +74,41 @@ class GitHubService:
                 detail="GitHub returned an unexpected response. Please try again.",
             )
 
-        return [
-            self._to_repository(repository)
+        public_repositories = [
+            repository
             for repository in repositories
             if isinstance(repository, dict) and not repository.get("private", False)
         ]
+
+        async with httpx.AsyncClient(
+            base_url=GITHUB_API_URL,
+            headers=self._headers(),
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        ) as client:
+            semaphore = asyncio.Semaphore(ENRICHMENT_CONCURRENCY)
+            enriched = await asyncio.gather(
+                *(self._enrich_repository(client, repository, semaphore) for repository in public_repositories)
+            )
+        return enriched
+
+    async def _enrich_repository(
+        self, client: httpx.AsyncClient, repository: dict[str, Any], semaphore: asyncio.Semaphore
+    ) -> GitHubRepository:
+        name = repository.get("name")
+        owner_data = repository.get("owner")
+        owner = owner_data.get("login") if isinstance(owner_data, dict) else ""
+        if not isinstance(name, str) or not isinstance(owner, str) or not name or not owner:
+            return self._to_repository(repository)
+
+        async with semaphore:
+            readme_response, languages_response = await asyncio.gather(
+                client.get(f"/repos/{owner}/{name}/readme"),
+                client.get(f"/repos/{owner}/{name}/languages"),
+                return_exceptions=True,
+            )
+        readme = self._readme_excerpt(readme_response)
+        languages = self._languages(languages_response)
+        return self._to_repository(repository, readme_excerpt=readme, languages=languages)
 
     def _headers(self) -> dict[str, str]:
         headers = {
@@ -125,7 +164,9 @@ class GitHubService:
             return None
 
     @staticmethod
-    def _to_repository(repository: dict[str, Any]) -> GitHubRepository:
+    def _to_repository(
+        repository: dict[str, Any], readme_excerpt: str = "", languages: dict[str, int] | None = None
+    ) -> GitHubRepository:
         language = repository.get("language")
         normalized_language = language if isinstance(language, str) else None
         description = repository.get("description")
@@ -140,7 +181,38 @@ class GitHubService:
             tech=tech,
             stars=GitHubService._non_negative_int(repository.get("stargazers_count")),
             forks=GitHubService._non_negative_int(repository.get("forks_count")),
+            url=repository.get("html_url") if isinstance(repository.get("html_url"), str) else "",
+            readme_excerpt=readme_excerpt,
+            languages=languages or {},
+            topics=tags,
+            is_owner=not bool(repository.get("fork")),
+            owner=(repository.get("owner") or {}).get("login", "") if isinstance(repository.get("owner"), dict) else "",
         )
+
+    @staticmethod
+    def _readme_excerpt(response: object) -> str:
+        if isinstance(response, Exception) or not isinstance(response, httpx.Response) or response.status_code != 200:
+            return ""
+        try:
+            encoded = response.json().get("content", "")
+            if not isinstance(encoded, str):
+                return ""
+            decoded = base64.b64decode(encoded, validate=False).decode("utf-8", errors="replace")
+            return " ".join(decoded.split())[:README_EXCERPT_LENGTH]
+        except (ValueError, UnicodeError, AttributeError):
+            return ""
+
+    @staticmethod
+    def _languages(response: object) -> dict[str, int]:
+        if isinstance(response, Exception) or not isinstance(response, httpx.Response) or response.status_code != 200:
+            return {}
+        try:
+            payload = response.json()
+        except ValueError:
+            return {}
+        if not isinstance(payload, dict):
+            return {}
+        return {name: value for name, value in payload.items() if isinstance(name, str) and isinstance(value, int) and value >= 0}
 
     @staticmethod
     def _strings(values: object) -> list[str]:
