@@ -19,7 +19,14 @@ export type MatchResult = { ranked_projects: ProjectMatch[]; jd_coverage: number
 export type Resume = { target_role: string; summary: string; skills: string[]; projects: { name: string; url: string; technologies: string[]; bullets: { text: string; evidence_ids: string[]; is_user_provided: boolean }[] }[]; experience: { title: string; company: string; period: string; bullets: string[] }[]; education: { degree: string; institution: string; year: string }[]; certifications: string[] }
 export type Evaluation = { match_score: number; scoring_breakdown: string; demonstrated_skills: { skill: string }[]; missing_skills: { skill: string }[]; unsupported_claims: { skill: string; notes: string }[]; jd_coverage: number; improvement_suggestions: string[] }
 
-const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL ?? 'http://127.0.0.1:8000').replace(/\/$/, '')
+const configuredApiUrl = process.env.NEXT_PUBLIC_API_URL
+const API_BASE_URL = configuredApiUrl ?? (process.env.NODE_ENV === 'production' ? null : 'http://127.0.0.1:8000')
+
+if (!API_BASE_URL) {
+  throw new Error('NEXT_PUBLIC_API_URL must be set in production.')
+}
+
+const normalizedApiBaseUrl = API_BASE_URL.replace(/\/$/, '')
 const REPOSITORY_STORAGE_PREFIX = 'gitcv:repositories:'
 
 export class GitHubApiError extends Error {
@@ -58,7 +65,7 @@ export async function fetchGitHubRepositories(username: string): Promise<GitHubR
   let response: Response
 
   try {
-    response = await fetch(`${API_BASE_URL}/api/github/${encodeURIComponent(username)}/repos`)
+    response = await fetch(`${normalizedApiBaseUrl}/api/github/${encodeURIComponent(username)}/repos`)
   } catch {
     throw new GitHubApiError('Unable to reach the GitCV API. Please try again.')
   }
@@ -94,7 +101,7 @@ export async function evaluateResume(resume: Resume, jdAnalysis: JDAnalysis, evi
 }
 
 export async function exportResumePdf(resume: Resume): Promise<Blob> {
-  const response = await fetch(`${API_BASE_URL}/api/resume/export-pdf`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(resume) })
+  const response = await fetch(`${normalizedApiBaseUrl}/api/resume/export-pdf`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(resume) })
   if (!response.ok) throw new GitHubApiError('Unable to export the PDF. Please try again.', response.status)
   return response.blob()
 }
@@ -134,7 +141,7 @@ export function loadFlowData<T>(username: string, key: string): T | null {
 async function postJson<T>(path: string, body: unknown): Promise<T> {
   let response: Response
   try {
-    response = await fetch(`${API_BASE_URL}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    response = await fetch(`${normalizedApiBaseUrl}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
   } catch { throw new GitHubApiError('Unable to reach the GitCV API. Please try again.') }
   const payload: unknown = await response.json().catch(() => null)
   if (!response.ok) throw new GitHubApiError(isErrorPayload(payload) ? payload.detail : 'GitCV could not complete that step. Please try again.', response.status)
